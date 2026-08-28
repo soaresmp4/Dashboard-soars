@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>soars.mp4 — painel</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; }
+  #root { min-height: 100vh; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel" data-presets="react" data-type="module">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// Armazenamento local do navegador (Safari/Chrome no seu Mac).
+// Os dados ficam presos a este navegador específico — por isso o botão
+// de backup abaixo existe: exporte de vez em quando para não depender
+// só da memória do navegador.
+const storage = {
+  async get(key) {
+    try {
+      const v = localStorage.getItem(key);
+      return v !== null ? { key, value: v } : null;
+    } catch (e) { return null; }
+  },
+  async set(key, value) {
+    try { localStorage.setItem(key, value); return { key, value }; }
+    catch (e) { return null; }
+  },
+  async delete(key) {
+    try { localStorage.removeItem(key); return { key, deleted: true }; }
+    catch (e) { return null; }
+  },
+};
+
+const STORAGE_KEY = "soars-clientes-v3";
+const HISTORICO_KEY = "soars-historico-v1";
+const CONCLUSOES_KEY = "soars-conclusoes-v1";
+const META_KEY = "soars-meta-v1";
+const DESPESAS_KEY = "soars-despesas-v1";
+const TEMA_KEY = "soars-tema-v1";
+
+const SEED_CLIENTS = [
+  { id: "caio", nome: "Caio", totalVideos: 30, entregues: 19, valorTotal: 1500, diaPagamento: 10, pago: false, notas: "" },
+  { id: "joao", nome: "João", totalVideos: 30, entregues: 0, valorTotal: 1950, diaPagamento: 15, pago: false, notas: "" },
+];
+const SEED_HISTORICO = [];
+const SEED_CONCLUSOES = [];
+const SEED_META = 5000;
+const SEED_DESPESAS = [];
+
+function paleta(escuro) {
+  return escuro
+    ? {
+        bg: "#000000", card: "#111113", cardHover: "#17171A",
+        texto: "#F5F5F5", cinza: "#98989D", cinzaClaro: "#5A5A5E", inputBg: "#0C0C0E",
+        destaque: "#FFFFFF", destaqueTexto: "#000000",
+        verde: "#32D74B", laranja: "#FF9F0A", vermelho: "#FF453A",
+        sombraCard: "0 1px 0 rgba(255,255,255,0.05) inset, 0 12px 32px -16px rgba(0,0,0,0.7)",
+        sombraFlutuante: "0 20px 50px -12px rgba(0,0,0,0.7)",
+        divisor: "rgba(255,255,255,0.08)",
+      }
+    : {
+        bg: "#F2F2F5", card: "#FFFFFF", cardHover: "#FBFBFD",
+        texto: "#1D1D1F", cinza: "#86868B", cinzaClaro: "#C6C6C9", inputBg: "#F5F5F7",
+        destaque: "#1D1D1F", destaqueTexto: "#FFFFFF",
+        verde: "#30B350", laranja: "#E6890C", vermelho: "#E0362C",
+        sombraCard: "0 1px 0 rgba(255,255,255,0.6) inset, 0 12px 32px -18px rgba(0,0,0,0.16)",
+        sombraFlutuante: "0 24px 60px -14px rgba(0,0,0,0.22)",
+        divisor: "rgba(0,0,0,0.07)",
+      };
+}
+
+const FONTE_NUM = "'Plus Jakarta Sans', 'Inter', sans-serif";
+
+function brl(n) { return (n || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
+function fmtDataHora(iso) {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} · ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+}
+function fmtHora(iso) {
+  return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+}
+function nomeMes(d) {
+  const s = d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function diasAteDia(dia) {
+  const hoje = new Date();
+  let alvo = new Date(hoje.getFullYear(), hoje.getMonth(), dia);
+  if (alvo < hoje) alvo = new Date(hoje.getFullYear(), hoje.getMonth() + 1, dia);
+  return Math.ceil((alvo - hoje) / 86400000);
+}
+function statusPagamento(cliente, C) {
+  if (cliente.pago) return { cor: C.verde, texto: "pago" };
+  const d = diasAteDia(cliente.diaPagamento);
+  if (d < 0) return { cor: C.vermelho, texto: "atrasado" };
+  if (d <= 3) return { cor: C.laranja, texto: `vence em ${d}d` };
+  return { cor: C.cinza, texto: `dia ${cliente.diaPagamento}` };
+}
+function iniciais(nome) { return nome.trim().slice(0, 1).toUpperCase(); }
+
+function useCountUp(valor, duracao = 700) {
+  const [exibido, setExibido] = useState(valor);
+  const anterior = useRef(valor);
+  useEffect(() => {
+    const de = anterior.current;
+    const inicio = performance.now();
+    let ativo = true;
+    function passo(agora) {
+      if (!ativo) return;
+      const t = Math.min((agora - inicio) / duracao, 1);
+      const ease = 1 - Math.pow(1 - t, 3);
+      setExibido(de + (valor - de) * ease);
+      if (t < 1) requestAnimationFrame(passo); else anterior.current = valor;
+    }
+    requestAnimationFrame(passo);
+    return () => { ativo = false; };
+  }, [valor]);
+  return exibido;
+}
+
+function Dot({ cor, size = 7, glow }) {
+  return <span style={{ display: "inline-block", width: size, height: size, borderRadius: "50%", background: cor, flexShrink: 0, boxShadow: glow ? `0 0 7px ${cor}88` : "none" }} />;
+}
+
+function ToastHost({ toasts, C }) {
+  return (
+    <div style={{ position: "absolute", bottom: 18, right: 18, display: "flex", flexDirection: "column", gap: 8, zIndex: 50, pointerEvents: "none" }}>
+      {toasts.map((t) => (
+        <div key={t.id} style={{ background: C.card, borderRadius: 12, padding: "11px 15px", fontSize: 12, color: C.texto, boxShadow: C.sombraFlutuante, display: "flex", alignItems: "center", gap: 8, animation: "soarsSlideIn .25s ease", minWidth: 190 }}>
+          <Dot cor={t.cor || C.destaque} glow /> {t.texto}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AtividadeCard({ historico, C }) {
+  const dias = [];
+  for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); dias.push(d); }
+  const contagem = dias.map((d) => {
+    const chave = d.toDateString();
+    return historico.filter((ev) => ev.tipo === "entrega" && new Date(ev.quando).toDateString() === chave).reduce((s, ev) => s + Math.max(ev.quantidade, 0), 0);
+  });
+  const totalPeriodo = contagem.reduce((a, b) => a + b, 0);
+  const hoje7 = contagem.slice(-7).reduce((a, b) => a + b, 0);
+  let streak = 0;
+  for (let i = contagem.length - 1; i >= 0; i--) { if (contagem[i] > 0) streak++; else break; }
+  const max = Math.max(...contagem, 1);
+  const [hoverIdx, setHoverIdx] = useState(null);
+
+  if (totalPeriodo === 0) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: 190, gap: 8, color: C.cinzaClaro }}>
+        <div style={{ display: "flex", gap: 4 }}>
+          {[0, 1, 2].map((i) => <span key={i} style={{ width: 6, height: 6, borderRadius: "50%", background: C.cinzaClaro }} />)}
+        </div>
+        <span style={{ fontSize: 11.5, textAlign: "center" }}>Sem vídeos registrados<br />nos últimos 14 dias</span>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 18, marginBottom: 16 }}>
+        <div>
+          <strong style={{ display: "block", fontSize: 20, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums", color: C.texto }}>{hoje7}</strong>
+          <span style={{ fontSize: 9, color: C.cinzaClaro }}>últimos 7 dias</span>
+        </div>
+        <div>
+          <strong style={{ display: "block", fontSize: 20, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums", color: C.texto }}>{streak}</strong>
+          <span style={{ fontSize: 9, color: C.cinzaClaro }}>dia{streak !== 1 ? "s" : ""} seguido{streak !== 1 ? "s" : ""}</span>
+        </div>
+      </div>
+      <div style={{ height: 78, display: "flex", alignItems: "flex-end", gap: 5, position: "relative" }}>
+        {contagem.map((v, i) => {
+          const ativo = i === contagem.length - 1;
+          const hover = hoverIdx === i;
+          return (
+            <div key={i} onMouseEnter={() => setHoverIdx(i)} onMouseLeave={() => setHoverIdx(null)} style={{ flex: 1, height: "100%", display: "flex", alignItems: "flex-end", position: "relative" }}>
+              {hover && (
+                <div style={{ position: "absolute", bottom: "100%", left: "50%", transform: "translateX(-50%)", marginBottom: 6, background: C.destaque, color: C.destaqueTexto, fontSize: 9, padding: "3px 7px", borderRadius: 6, whiteSpace: "nowrap", fontWeight: 600, fontFamily: FONTE_NUM }}>
+                  {v} vídeo{v !== 1 ? "s" : ""}
+                </div>
+              )}
+              <div style={{ width: "100%", height: `${Math.max((v / max) * 100, 6)}%`, borderRadius: 5, background: ativo ? C.destaque : hover ? C.cinzaClaro : C.divisor, transition: "height .4s cubic-bezier(.16,1,.3,1), background .2s" }} />
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 9, fontSize: 8.5, color: C.cinzaClaro, letterSpacing: ".02em" }}>
+        <span>{dias[0].toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}</span>
+        <span style={{ color: C.texto, fontWeight: 600 }}>HOJE</span>
+      </div>
+    </div>
+  );
+}
+
+function CalendarioMes({ clientes, historico, C }) {
+  const hoje = new Date();
+  const ano = hoje.getFullYear(), mes = hoje.getMonth();
+  const primeiroDiaSemana = new Date(ano, mes, 1).getDay();
+  const totalDias = new Date(ano, mes + 1, 0).getDate();
+  const celulas = [];
+  for (let i = 0; i < primeiroDiaSemana; i++) celulas.push(null);
+  for (let d = 1; d <= totalDias; d++) celulas.push(d);
+  const diasComEntrega = new Set(
+    historico.filter((ev) => ev.tipo === "entrega" && ev.quantidade > 0).map((ev) => new Date(ev.quando)).filter((d) => d.getFullYear() === ano && d.getMonth() === mes).map((d) => d.getDate())
+  );
+  const pagamentosPorDia = {};
+  clientes.forEach((c) => { if (!pagamentosPorDia[c.diaPagamento]) pagamentosPorDia[c.diaPagamento] = []; pagamentosPorDia[c.diaPagamento].push(c); });
+
+  return (
+    <div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 3, marginBottom: 6 }}>
+        {["D", "S", "T", "Q", "Q", "S", "S"].map((d, i) => (<div key={i} style={{ textAlign: "center", fontSize: 8.5, color: C.cinzaClaro, fontWeight: 600 }}>{d}</div>))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(7,1fr)", gap: 3 }}>
+        {celulas.map((d, i) => {
+          if (d === null) return <div key={i} />;
+          const ehHoje = d === hoje.getDate();
+          const pagamentos = pagamentosPorDia[d];
+          const teveEntrega = diasComEntrega.has(d);
+          let corPagamento = null;
+          if (pagamentos) corPagamento = pagamentos.some((c) => !c.pago) ? C.laranja : C.verde;
+          return (
+            <div key={i} style={{ aspectRatio: "1", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", borderRadius: 8, background: ehHoje ? C.destaque : "transparent", color: ehHoje ? C.destaqueTexto : C.texto, fontSize: 10.5, fontWeight: ehHoje ? 700 : 500, fontFamily: FONTE_NUM, position: "relative" }}>
+              {d}
+              <div style={{ display: "flex", gap: 2, position: "absolute", bottom: 3 }}>
+                {corPagamento && <span style={{ width: 3.5, height: 3.5, borderRadius: "50%", background: ehHoje ? C.destaqueTexto : corPagamento }} />}
+                {teveEntrega && <span style={{ width: 3.5, height: 3.5, borderRadius: "50%", background: ehHoje ? C.destaqueTexto : C.cinzaClaro }} />}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ display: "flex", gap: 12, marginTop: 12, fontSize: 8.5, color: C.cinzaClaro }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 4 }}><Dot cor={C.laranja} size={5} /> pagamento pendente</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 4 }}><Dot cor={C.cinzaClaro} size={5} /> entrega registrada</span>
+      </div>
+    </div>
+  );
+}
+
+function Modal({ titulo, onClose, children, C }) {
+  return (
+    <div onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.5)", backdropFilter: "blur(10px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 40, animation: "soarsFade .15s ease" }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: C.card, borderRadius: 18, padding: 22, width: 340, maxWidth: "90%", boxShadow: C.sombraFlutuante, animation: "soarsPop .2s cubic-bezier(.16,1,.3,1)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 15 }}>
+          <span style={{ fontSize: 14, fontWeight: 650, color: C.texto }}>{titulo}</span>
+          <button onClick={onClose} style={{ background: "transparent", border: "none", color: C.cinza, fontSize: 15, cursor: "pointer" }}>✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ClientCard({ cliente, onEntrega, onPagamento, onRemove, onEditar, onNovoPacote, C }) {
+  const [editando, setEditando] = useState(false);
+  const [rascunho, setRascunho] = useState(cliente);
+  const [notasAbertas, setNotasAbertas] = useState(false);
+  const [hover, setHover] = useState(false);
+  const pct = Math.round((cliente.entregues / cliente.totalVideos) * 100) || 0;
+  const completo = cliente.entregues >= cliente.totalVideos;
+  const valorUnidade = cliente.valorTotal / cliente.totalVideos;
+  const status = statusPagamento(cliente, C);
+  const inputSt = { border: "none", background: C.inputBg, borderRadius: 10, padding: "11px 13px", fontSize: 12.5, outline: "none", fontFamily: "'Inter',sans-serif", color: C.texto, width: "100%" };
+  const btnSt = { height: 34, border: "none", background: C.inputBg, borderRadius: 10, color: C.cinza, fontSize: 11.5, padding: "0 13px", cursor: "pointer", fontWeight: 600 };
+  const btnDark = { ...btnSt, background: C.destaque, color: C.destaqueTexto };
+
+  return (
+    <>
+      <article onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ background: hover ? C.cardHover : C.card, borderRadius: 18, padding: 18, transition: "all .25s ease", transform: hover ? "translateY(-3px)" : "none", boxShadow: hover ? C.sombraFlutuante : C.sombraCard }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
+          <div style={{ width: 36, height: 36, borderRadius: 11, background: C.bg, display: "grid", placeItems: "center", fontSize: 13, fontWeight: 700, color: C.texto, fontFamily: FONTE_NUM }}>{iniciais(cliente.nome)}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 14, fontWeight: 650, display: "flex", alignItems: "center", gap: 7, color: C.texto }}>
+              <Dot cor={status.cor} glow={status.cor !== C.cinza} /> {cliente.nome}
+            </div>
+            <div style={{ fontSize: 10.5, color: C.cinzaClaro, marginTop: 2 }}>{cliente.totalVideos} vídeos · {brl(valorUnidade)}/vídeo</div>
+          </div>
+          <button onClick={() => setEditando(true)} style={{ background: "transparent", border: "none", color: C.cinzaClaro, fontSize: 17, cursor: "pointer" }}>⋯</button>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", marginTop: 16 }}>
+          <div>
+            <label style={{ fontSize: 9, color: C.cinzaClaro, display: "block", marginBottom: 3, letterSpacing: ".04em" }}>ENTREGUES</label>
+            <strong style={{ fontSize: 17, color: C.texto, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums" }}>{cliente.entregues} <small style={{ color: C.cinzaClaro, fontSize: 10, fontWeight: 400 }}>/ {cliente.totalVideos}</small></strong>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <label style={{ fontSize: 9, color: C.cinzaClaro, display: "block", marginBottom: 3, letterSpacing: ".04em" }}>CONTRATO</label>
+            <strong style={{ fontSize: 15, color: C.texto, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums" }}>{brl(cliente.valorTotal)}</strong>
+          </div>
+        </div>
+
+        <div style={{ height: 6, background: C.inputBg, borderRadius: 10, marginTop: 13, overflow: "hidden" }}>
+          <div style={{ height: "100%", width: `${Math.min(pct, 100)}%`, borderRadius: 10, transition: "width .5s cubic-bezier(.16,1,.3,1)", background: pct >= 100 ? C.verde : C.destaque }} />
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 9, fontSize: 9.5, color: C.cinza }}>
+          <span>{pct}% concluído</span>
+          <span style={{ padding: "3px 9px", borderRadius: 99, background: C.inputBg, color: status.cor, fontWeight: 600 }}>{status.texto}</span>
+        </div>
+
+        {completo ? (
+          <div style={{ marginTop: 14, background: `${C.verde}18`, borderRadius: 12, padding: "11px 13px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 11, color: C.verde, fontWeight: 600 }}>🎉 pacote concluído</span>
+            <button style={{ ...btnDark, height: 30, fontSize: 10.5 }} onClick={() => onNovoPacote(cliente.id)}>iniciar novo pacote</button>
+          </div>
+        ) : (
+          <div style={{ display: "flex", gap: 6, marginTop: 14 }}>
+            <button style={btnSt} onClick={() => onEntrega(cliente.id, -1)}>−</button>
+            <button style={{ ...btnDark, flex: 1 }} onClick={() => onEntrega(cliente.id, 1)}>Registrar vídeo</button>
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+          <button style={{ ...btnSt, flex: 1, color: cliente.pago ? C.verde : C.cinza }} onClick={() => onPagamento(cliente.id)}>{cliente.pago ? "recebido ✓" : "marcar pago"}</button>
+        </div>
+
+        {cliente.notas ? (
+          <div style={{ marginTop: 12 }}>
+            <button onClick={() => setNotasAbertas((v) => !v)} style={{ background: "transparent", border: "none", color: C.texto, fontSize: 9.5, cursor: "pointer", padding: 0, fontWeight: 600 }}>{notasAbertas ? "ocultar observações" : "ver observações ✎"}</button>
+            {notasAbertas && <div style={{ fontSize: 11, color: C.cinza, marginTop: 7, background: C.inputBg, padding: "10px 12px", borderRadius: 10, lineHeight: 1.5 }}>{cliente.notas}</div>}
+          </div>
+        ) : null}
+      </article>
+
+      {editando && (
+        <Modal titulo="Editar cliente" onClose={() => setEditando(false)} C={C}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+            <input style={inputSt} value={rascunho.nome} onChange={(e) => setRascunho({ ...rascunho, nome: e.target.value })} placeholder="nome" />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 7 }}>
+              <input style={inputSt} type="number" value={rascunho.totalVideos} onChange={(e) => setRascunho({ ...rascunho, totalVideos: Number(e.target.value) })} placeholder="qtd" />
+              <input style={inputSt} type="number" value={rascunho.valorTotal} onChange={(e) => setRascunho({ ...rascunho, valorTotal: Number(e.target.value) })} placeholder="valor" />
+              <input style={inputSt} type="number" min="1" max="31" value={rascunho.diaPagamento} onChange={(e) => setRascunho({ ...rascunho, diaPagamento: Number(e.target.value) })} placeholder="dia" />
+            </div>
+            <textarea style={{ ...inputSt, resize: "vertical", minHeight: 60 }} value={rascunho.notas || ""} onChange={(e) => setRascunho({ ...rascunho, notas: e.target.value })} placeholder="observações..." />
+            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+              <button style={{ ...btnDark, flex: 1 }} onClick={() => { onEditar(cliente.id, rascunho); setEditando(false); }}>salvar</button>
+              <button style={{ ...btnSt, color: C.vermelho }} onClick={() => { onRemove(cliente.id); setEditando(false); }}>remover</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function Painel() {
+  const [escuro, setEscuro] = useState(true);
+  const [temaCarregado, setTemaCarregado] = useState(false);
+  const [clientes, setClientes] = useState(null);
+  const [historico, setHistorico] = useState(null);
+  const [conclusoes, setConclusoes] = useState(null);
+  const [meta, setMeta] = useState(SEED_META);
+  const [modalMeta, setModalMeta] = useState(false);
+  const [despesas, setDespesas] = useState(null);
+  const [modalDespesa, setModalDespesa] = useState(false);
+  const [novaDespesa, setNovaDespesa] = useState({ nome: "", valor: "", categoria: "" });
+  const [notaEditando, setNotaEditando] = useState(null);
+  const [notaRascunho, setNotaRascunho] = useState("");
+  const [dataEditando, setDataEditando] = useState(null);
+  const [dataRascunho, setDataRascunho] = useState("");
+  const [notaHover, setNotaHover] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState(false);
+  const [ultimoSalvo, setUltimoSalvo] = useState(null);
+  const [novo, setNovo] = useState({ nome: "", totalVideos: "", valorTotal: "", diaPagamento: "" });
+  const [modalNovo, setModalNovo] = useState(false);
+  const [verTudo, setVerTudo] = useState(false);
+  const [confirmarReset, setConfirmarReset] = useState(false);
+  const [toasts, setToasts] = useState([]);
+  const p1 = useRef(true), p2 = useRef(true), p3 = useRef(true), p4 = useRef(true), p5 = useRef(true), p6 = useRef(true);
+  const C = paleta(escuro);
+
+  const toast = useCallback((texto, cor) => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev, { id, texto, cor }]);
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 2600);
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try { const r = await storage.get(STORAGE_KEY); setClientes(r && r.value ? JSON.parse(r.value) : SEED_CLIENTS); }
+      catch (e) { setClientes(SEED_CLIENTS); }
+      try { const r = await storage.get(HISTORICO_KEY); setHistorico(r && r.value ? JSON.parse(r.value) : SEED_HISTORICO); }
+      catch (e) { setHistorico(SEED_HISTORICO); }
+      try { const r = await storage.get(CONCLUSOES_KEY); setConclusoes(r && r.value ? JSON.parse(r.value) : SEED_CONCLUSOES); }
+      catch (e) { setConclusoes(SEED_CONCLUSOES); }
+      try { const r = await storage.get(META_KEY); setMeta(r && r.value ? Number(r.value) : SEED_META); }
+      catch (e) { setMeta(SEED_META); }
+      try { const r = await storage.get(DESPESAS_KEY); setDespesas(r && r.value ? JSON.parse(r.value) : SEED_DESPESAS); }
+      catch (e) { setDespesas(SEED_DESPESAS); }
+      try { const r = await storage.get(TEMA_KEY); setEscuro(r && r.value ? r.value === "escuro" : true); }
+      catch (e) { setEscuro(true); }
+      setTemaCarregado(true);
+      setCarregando(false);
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (p1.current) { p1.current = false; return; }
+    if (clientes === null) return;
+    (async () => { try { const r = await storage.set(STORAGE_KEY, JSON.stringify(clientes)); setErro(!r); if (r) setUltimoSalvo(new Date().toISOString()); } catch (e) { setErro(true); } })();
+  }, [clientes]);
+  useEffect(() => {
+    if (p2.current) { p2.current = false; return; }
+    if (historico === null) return;
+    (async () => { try { const r = await storage.set(HISTORICO_KEY, JSON.stringify(historico)); if (r) setUltimoSalvo(new Date().toISOString()); } catch (e) { setErro(true); } })();
+  }, [historico]);
+  useEffect(() => {
+    if (p5.current) { p5.current = false; return; }
+    if (conclusoes === null) return;
+    (async () => { try { const r = await storage.set(CONCLUSOES_KEY, JSON.stringify(conclusoes)); if (r) setUltimoSalvo(new Date().toISOString()); } catch (e) { setErro(true); } })();
+  }, [conclusoes]);
+  useEffect(() => {
+    if (p3.current) { p3.current = false; return; }
+    (async () => { try { await storage.set(META_KEY, String(meta)); } catch (e) {} })();
+  }, [meta]);
+  useEffect(() => {
+    if (p4.current) { p4.current = false; return; }
+    if (!temaCarregado) return;
+    (async () => { try { await storage.set(TEMA_KEY, escuro ? "escuro" : "claro"); } catch (e) {} })();
+  }, [escuro]);
+  useEffect(() => {
+    if (p6.current) { p6.current = false; return; }
+    if (despesas === null) return;
+    (async () => { try { const r = await storage.set(DESPESAS_KEY, JSON.stringify(despesas)); if (r) setUltimoSalvo(new Date().toISOString()); } catch (e) { setErro(true); } })();
+  }, [despesas]);
+
+  function registrarEvento(ev) {
+    setHistorico((prev) => [{ ...ev, id: Date.now() + "-" + Math.random().toString(36).slice(2, 7), quando: new Date().toISOString(), nota: ev.nota || "" }, ...prev].slice(0, 1000));
+  }
+  function salvarNotaHistorico(id, nota) {
+    setHistorico((prev) => prev.map((ev) => (ev.id === id ? { ...ev, nota } : ev)));
+  }
+  function salvarDataHistorico(id, textoData) {
+    const d = parseDataBR(textoData);
+    if (!d) { return false; }
+    setHistorico((prev) => prev.map((ev) => (ev.id === id ? { ...ev, quando: d.toISOString() } : ev)));
+    return true;
+  }
+  function paraInputDatetime(iso) {
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function parseDataBR(texto) {
+    const m = texto.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const [, dia, mes, ano, hora, min] = m.map(Number);
+    const d = new Date(ano, mes - 1, dia, hora, min);
+    if (d.getFullYear() !== ano || d.getMonth() !== mes - 1 || d.getDate() !== dia) return null;
+    return d;
+  }
+  function adicionarDespesa() {
+    if (!novaDespesa.nome.trim() || !novaDespesa.valor) return;
+    const d = { id: Date.now() + "-" + Math.random().toString(36).slice(2, 7), nome: novaDespesa.nome.trim(), valor: Number(novaDespesa.valor), categoria: novaDespesa.categoria.trim() || "geral", quando: new Date().toISOString() };
+    setDespesas((prev) => [d, ...prev]);
+    toast(`Despesa "${d.nome}" adicionada`, C.vermelho);
+    setNovaDespesa({ nome: "", valor: "", categoria: "" });
+    setModalDespesa(false);
+  }
+  function removerDespesa(id) {
+    setDespesas((prev) => prev.filter((d) => d.id !== id));
+  }
+  function registrarConclusao(cliente) {
+    setConclusoes((prev) => [{ id: Date.now() + "-" + Math.random().toString(36).slice(2, 7), clienteNome: cliente.nome, quantidade: cliente.totalVideos, valor: cliente.valorTotal, quando: new Date().toISOString() }, ...prev].slice(0, 500));
+  }
+  function atualizarCliente(id, mudanca) { setClientes((prev) => prev.map((c) => (c.id === id ? { ...c, ...mudanca } : c))); }
+  function registrarEntrega(id, delta) {
+    const c = clientes.find((x) => x.id === id); if (!c) return;
+    const novoValor = Math.max(0, Math.min(c.totalVideos, c.entregues + delta));
+    const realDelta = novoValor - c.entregues; if (realDelta === 0) return;
+    atualizarCliente(id, { entregues: novoValor });
+    registrarEvento({ tipo: "entrega", clienteNome: c.nome, quantidade: realDelta, totalApos: novoValor });
+    if (realDelta > 0) toast(`+1 vídeo · ${c.nome} (${novoValor}/${c.totalVideos})`, C.texto);
+    if (c.entregues < c.totalVideos && novoValor === c.totalVideos) {
+      toast(`🎉 ${c.nome}: pacote completo!`, C.verde);
+      registrarConclusao(c);
+    }
+  }
+  function iniciarNovoPacote(id) {
+    const c = clientes.find((x) => x.id === id); if (!c) return;
+    atualizarCliente(id, { entregues: 0, pago: false });
+    registrarEvento({ tipo: "novo-pacote", clienteNome: c.nome, quantidade: c.totalVideos });
+    toast(`Novo pacote iniciado · ${c.nome}`, C.texto);
+  }
+  function registrarPagamento(id) {
+    const c = clientes.find((x) => x.id === id); if (!c) return;
+    const novoPago = !c.pago;
+    atualizarCliente(id, { pago: novoPago });
+    registrarEvento({ tipo: novoPago ? "pagamento" : "pagamento-desfeito", clienteNome: c.nome, valor: c.valorTotal });
+    if (novoPago) toast(`Pagamento de ${c.nome} recebido`, C.verde);
+  }
+  function editarCliente(id, dados) {
+    const antigo = clientes.find((x) => x.id === id);
+    atualizarCliente(id, dados);
+    if (antigo && antigo.nome !== dados.nome) registrarEvento({ tipo: "edicao", clienteNome: dados.nome, detalhe: `renomeado de ${antigo.nome}` });
+    toast(`${dados.nome} atualizado`, C.texto);
+  }
+  function removerCliente(id) {
+    const c = clientes.find((x) => x.id === id);
+    setClientes((prev) => prev.filter((x) => x.id !== id));
+    if (c) { registrarEvento({ tipo: "remocao", clienteNome: c.nome }); toast(`${c.nome} removido`, C.vermelho); }
+  }
+  function adicionarCliente() {
+    if (!novo.nome.trim() || !novo.totalVideos || !novo.valorTotal || !novo.diaPagamento) return;
+    const id = novo.nome.toLowerCase().replace(/\s+/g, "-") + "-" + Date.now();
+    const c = { id, nome: novo.nome.trim(), totalVideos: Number(novo.totalVideos), entregues: 0, valorTotal: Number(novo.valorTotal), diaPagamento: Number(novo.diaPagamento), pago: false, notas: "" };
+    setClientes((prev) => [...prev, c]);
+    registrarEvento({ tipo: "novo-cliente", clienteNome: c.nome });
+    toast(`${c.nome} adicionado`, C.texto);
+    setNovo({ nome: "", totalVideos: "", valorTotal: "", diaPagamento: "" });
+    setModalNovo(false);
+  }
+  async function resetarTudo() {
+    try { await storage.delete(STORAGE_KEY); } catch (e) {}
+    try { await storage.delete(HISTORICO_KEY); } catch (e) {}
+    try { await storage.delete(CONCLUSOES_KEY); } catch (e) {}
+    try { await storage.delete(META_KEY); } catch (e) {}
+    try { await storage.delete(DESPESAS_KEY); } catch (e) {}
+    setClientes([]); setHistorico([]); setConclusoes([]); setDespesas([]); setMeta(SEED_META); setConfirmarReset(false);
+    toast("Painel resetado", C.vermelho);
+  }
+  function baixarBackup() {
+    const dados = { clientes, historico, conclusoes, despesas, meta, escuro, versao: 1, exportadoEm: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `backup-soars-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast("Backup baixado", C.texto);
+  }
+
+  function importarBackup(e) {
+    const arquivo = e.target.files[0];
+    if (!arquivo) return;
+    const leitor = new FileReader();
+    leitor.onload = (ev) => {
+      try {
+        const dados = JSON.parse(ev.target.result);
+        if (dados.clientes) setClientes(dados.clientes);
+        if (dados.historico) setHistorico(dados.historico);
+        if (dados.conclusoes) setConclusoes(dados.conclusoes);
+        if (dados.despesas) setDespesas(dados.despesas);
+        if (typeof dados.meta === "number") setMeta(dados.meta);
+        toast("Backup importado com sucesso", C.verde);
+      } catch (err) {
+        toast("Arquivo inválido — não foi possível importar", C.vermelho);
+      }
+    };
+    leitor.readAsText(arquivo);
+    e.target.value = "";
+  }
+
+  function exportarRelatorio() {
+    const hoje = new Date().toLocaleDateString("pt-BR");
+    let txt = `RELATÓRIO — soars.mp4\nGerado em ${hoje}\n\n`;
+    txt += `Receita mensal: ${brl(receitaMensal)}\nDespesas: ${brl(totalDespesas)}\nLucro líquido: ${brl(lucroLiquido)}\nRecebido: ${brl(recebido)}\nA receber: ${brl(aReceber)}\nProdução: ${totalEntregues}/${totalVideos} vídeos\n\n`;
+    txt += `CLIENTES\n`;
+    clientes.forEach((c) => {
+      txt += `- ${c.nome}: ${c.entregues}/${c.totalVideos} vídeos · ${brl(c.valorTotal)} · dia ${c.diaPagamento} · ${c.pago ? "pago" : "pendente"}\n`;
+      if (c.notas) txt += `  obs: ${c.notas}\n`;
+    });
+    txt += `\nPACOTES CONCLUÍDOS\n`;
+    conclusoes.slice(0, 30).forEach((cn) => { txt += `- ${fmtDataHora(cn.quando)} · ${cn.clienteNome} · ${cn.quantidade} vídeos · ${brl(cn.valor)}\n`; });
+    txt += `\nHISTÓRICO RECENTE\n`;
+    historico.slice(0, 30).forEach((ev) => { txt += `- ${fmtDataHora(ev.quando)} · ${ev.clienteNome} · ${ev.tipo}${ev.quantidade ? ` (${ev.quantidade > 0 ? "+" : ""}${ev.quantidade})` : ""}\n`; });
+    const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = `relatorio-soars-${hoje.replace(/\//g, "-")}.txt`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+    toast("Relatório exportado", C.texto);
+  }
+
+  const receitaMensal = clientes ? clientes.reduce((s, c) => s + c.valorTotal, 0) : 0;
+  const totalDespesas = despesas ? despesas.reduce((s, d) => s + d.valor, 0) : 0;
+  const lucroLiquido = receitaMensal - totalDespesas;
+  const totalEntregues = clientes ? clientes.reduce((s, c) => s + c.entregues, 0) : 0;
+  const totalVideos = clientes ? clientes.reduce((s, c) => s + c.totalVideos, 0) : 0;
+  const recebido = clientes ? clientes.filter((c) => c.pago).reduce((s, c) => s + c.valorTotal, 0) : 0;
+  const aReceber = receitaMensal - recebido;
+  const metaPct = meta > 0 ? Math.min(Math.round((receitaMensal / meta) * 100), 100) : 0;
+
+  const receitaAnim = useCountUp(receitaMensal);
+  const recebidoAnim = useCountUp(recebido);
+  const aReceberAnim = useCountUp(aReceber);
+
+  if (carregando || despesas === null) return <div style={{ padding: 60, textAlign: "center", color: "#999", fontFamily: "Inter,sans-serif" }}>carregando painel...</div>;
+
+  const proximosPagamentos = [...clientes].sort((a, b) => diasAteDia(a.diaPagamento) - diasAteDia(b.diaPagamento));
+  const hojeStr = new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long" }).toUpperCase();
+
+  const listaHistorico = verTudo ? historico : historico.slice(0, 12);
+  const gruposMes = [];
+  listaHistorico.forEach((ev) => {
+    const d = new Date(ev.quando);
+    const chave = `${d.getFullYear()}-${d.getMonth()}`;
+    let grupo = gruposMes.find((g) => g.chave === chave);
+    if (!grupo) { grupo = { chave, label: nomeMes(d), itens: [] }; gruposMes.push(grupo); }
+    grupo.itens.push(ev);
+  });
+
+  const inputSt = { border: "none", background: C.inputBg, borderRadius: 10, padding: "11px 13px", fontSize: 12.5, outline: "none", fontFamily: "'Inter',sans-serif", color: C.texto, width: "100%" };
+  const btnSt = { height: 34, border: "none", background: C.inputBg, borderRadius: 10, color: C.cinza, fontSize: 11.5, padding: "0 13px", cursor: "pointer", fontWeight: 600 };
+  const btnDark = { ...btnSt, background: C.destaque, color: C.destaqueTexto };
+  const btnIcone = { width: 34, height: 34, borderRadius: 10, border: "none", background: C.inputBg, color: C.texto, fontSize: 14, cursor: "pointer", display: "grid", placeItems: "center" };
+
+  return (
+    <div style={{ fontFamily: "'Inter',-apple-system,BlinkMacSystemFont,sans-serif", background: C.bg, borderRadius: 22, color: C.texto, position: "relative", transition: "background .3s, color .3s" }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
+        .soars-scope * { box-sizing: border-box; transition: background .2s, color .2s; }
+        .soars-scope input::placeholder, .soars-scope textarea::placeholder { color: ${C.cinzaClaro}; }
+        .soars-scope input:focus, .soars-scope textarea:focus { outline: 2px solid ${C.destaque}44; }
+        .soars-scope button { -webkit-tap-highlight-color: transparent; }
+        .soars-scope button:hover { filter: ${escuro ? "brightness(1.25)" : "brightness(0.97)"}; }
+        @keyframes soarsSlideIn { from { opacity:0; transform: translateY(8px);} to {opacity:1; transform:none;} }
+        @keyframes soarsFade { from {opacity:0;} to {opacity:1;} }
+        @keyframes soarsPop { from {opacity:0; transform: scale(.94);} to {opacity:1; transform:scale(1);} }
+        @keyframes soarsPulse { 0%,100% { opacity: .4; } 50% { opacity: 1; } }
+        .soars-scope ::-webkit-scrollbar { width: 8px; }
+        .soars-scope ::-webkit-scrollbar-thumb { background: ${C.divisor}; border-radius: 8px; }
+      `}</style>
+      <div className="soars-scope" style={{ padding: "28px 32px 44px", minWidth: 0 }}>
+        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 26, flexWrap: "wrap", gap: 10 }}>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+              <span style={{ fontFamily: FONTE_NUM, fontSize: 13, fontWeight: 700, letterSpacing: "-.02em" }}>soars<span style={{ color: C.cinzaClaro }}>.mp4</span></span>
+              {ultimoSalvo && (
+                <span style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 9, color: C.cinzaClaro }}>
+                  <span style={{ width: 5, height: 5, borderRadius: "50%", background: C.verde, animation: "soarsPulse 2s ease infinite" }} />
+                  salvo às {fmtHora(ultimoSalvo)}
+                </span>
+              )}
+            </div>
+            <small style={{ display: "block", color: C.cinzaClaro, fontSize: 9.5, marginBottom: 5, letterSpacing: ".06em" }}>{hojeStr}</small>
+            <h1 style={{ margin: 0, fontFamily: "'Plus Jakarta Sans',sans-serif", fontSize: 26, fontWeight: 700, letterSpacing: "-.03em" }}>Olá, Luan.</h1>
+          </div>
+          <div style={{ display: "flex", gap: 7, alignItems: "center" }}>
+            <button onClick={() => setEscuro((v) => !v)} aria-label="Alternar tema" style={btnIcone}>{escuro ? "☀︎" : "☾"}</button>
+            {!confirmarReset ? (
+              <button style={btnSt} onClick={() => setConfirmarReset(true)}>Resetar</button>
+            ) : (
+              <>
+                <span style={{ fontSize: 10, color: C.vermelho }}>apagar tudo?</span>
+                <button style={{ ...btnSt, color: C.vermelho }} onClick={resetarTudo}>confirmar</button>
+                <button style={btnSt} onClick={() => setConfirmarReset(false)}>cancelar</button>
+              </>
+            )}
+            <button style={btnSt} onClick={exportarRelatorio}>Relatório</button>
+            <button style={btnSt} onClick={baixarBackup} title="Baixa um arquivo .json com todos os seus dados">Backup</button>
+            <label style={{ ...btnSt, display: "inline-flex", alignItems: "center", cursor: "pointer" }} title="Restaura os dados a partir de um backup .json">
+              Importar
+              <input type="file" accept="application/json" onChange={importarBackup} style={{ display: "none" }} />
+            </label>
+            <button style={btnDark} onClick={() => setModalNovo(true)}>+ Novo cliente</button>
+          </div>
+        </header>
+
+        <section style={{ display: "grid", gridTemplateColumns: "1.15fr 1fr 1fr 1fr", gap: 11, marginBottom: 22 }}>
+          <div style={{ background: C.destaque, borderRadius: 18, padding: "17px 18px", boxShadow: C.sombraCard }}>
+            <div style={{ fontSize: 9.5, color: escuro ? "#8a8a8a" : "#c7c7c9", letterSpacing: ".04em" }}>RECEITA MENSAL</div>
+            <strong style={{ display: "block", fontSize: 23, letterSpacing: "-.03em", marginTop: 12, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums", color: C.destaqueTexto }}>{brl(receitaAnim)}</strong>
+            <span style={{ fontSize: 9, color: escuro ? "#666" : "#9c9c9e" }}>{clientes.length} contrato{clientes.length !== 1 ? "s" : ""} ativo{clientes.length !== 1 ? "s" : ""}</span>
+          </div>
+          <div style={{ background: C.card, borderRadius: 18, padding: "17px 18px", boxShadow: C.sombraCard }}>
+            <div style={{ fontSize: 9.5, color: C.cinza, display: "flex", alignItems: "center", gap: 5 }}><Dot cor={C.verde} size={6} glow />RECEBIDO</div>
+            <strong style={{ display: "block", fontSize: 23, letterSpacing: "-.03em", marginTop: 12, color: C.verde, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums" }}>{brl(recebidoAnim)}</strong>
+            <span style={{ fontSize: 9, color: C.cinzaClaro }}>{receitaMensal > 0 ? Math.round((recebido / receitaMensal) * 100) : 0}% do total</span>
+          </div>
+          <div style={{ background: C.card, borderRadius: 18, padding: "17px 18px", boxShadow: C.sombraCard }}>
+            <div style={{ fontSize: 9.5, color: C.cinza, display: "flex", alignItems: "center", gap: 5 }}><Dot cor={C.laranja} size={6} glow />A RECEBER</div>
+            <strong style={{ display: "block", fontSize: 23, letterSpacing: "-.03em", marginTop: 12, color: C.laranja, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums" }}>{brl(aReceberAnim)}</strong>
+            <span style={{ fontSize: 9, color: C.cinzaClaro }}>{clientes.filter((c) => !c.pago).length} pagamento{clientes.filter((c) => !c.pago).length !== 1 ? "s" : ""}</span>
+          </div>
+          <div style={{ background: C.card, borderRadius: 18, padding: "17px 18px", boxShadow: C.sombraCard }}>
+            <div style={{ fontSize: 9.5, color: C.cinza }}>PRODUÇÃO</div>
+            <strong style={{ display: "block", fontSize: 23, letterSpacing: "-.03em", marginTop: 12, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums", color: C.texto }}>{totalEntregues}/{totalVideos}</strong>
+            <span style={{ fontSize: 9, color: C.cinzaClaro }}>{totalVideos > 0 ? Math.round((totalEntregues / totalVideos) * 100) : 0}% concluído</span>
+          </div>
+        </section>
+
+        <section style={{ background: C.card, borderRadius: 18, padding: 18, marginBottom: 12, boxShadow: C.sombraCard }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>Meta mensal</span>
+            <button onClick={() => setModalMeta(true)} style={{ background: "transparent", border: "none", fontSize: 10, color: C.cinza, cursor: "pointer", fontWeight: 600 }}>editar meta ({brl(meta)})</button>
+          </div>
+          <div style={{ height: 7, background: C.inputBg, borderRadius: 10, overflow: "hidden" }}>
+            <div style={{ height: "100%", width: `${metaPct}%`, borderRadius: 10, transition: "width .5s cubic-bezier(.16,1,.3,1)", background: metaPct >= 100 ? C.verde : C.destaque }} />
+          </div>
+          <div style={{ fontSize: 9.5, color: C.cinzaClaro, marginTop: 7, fontFamily: FONTE_NUM }}>{brl(receitaMensal)} de {brl(meta)} · {metaPct}%</div>
+        </section>
+
+        <section style={{ background: C.card, borderRadius: 18, padding: 18, marginBottom: 12, boxShadow: C.sombraCard }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 12.5, fontFamily: "'Plus Jakarta Sans',sans-serif", fontWeight: 600 }}>Custos mensais</h2>
+              <span style={{ fontSize: 9.5, color: C.cinzaClaro }}>lucro líquido: <b style={{ color: lucroLiquido >= 0 ? C.verde : C.vermelho, fontFamily: FONTE_NUM }}>{brl(lucroLiquido)}</b></span>
+            </div>
+            <button style={btnDark} onClick={() => setModalDespesa(true)}>+ Despesa</button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 9, marginBottom: despesas.length > 0 ? 14 : 0 }}>
+            <div>
+              <div style={{ fontSize: 9, color: C.cinzaClaro }}>RECEITA</div>
+              <strong style={{ fontSize: 15, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums", color: C.texto }}>{brl(receitaMensal)}</strong>
+            </div>
+            <div>
+              <div style={{ fontSize: 9, color: C.cinzaClaro }}>DESPESAS</div>
+              <strong style={{ fontSize: 15, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums", color: C.vermelho }}>{brl(totalDespesas)}</strong>
+            </div>
+            <div>
+              <div style={{ fontSize: 9, color: C.cinzaClaro }}>LÍQUIDO</div>
+              <strong style={{ fontSize: 15, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums", color: lucroLiquido >= 0 ? C.verde : C.vermelho }}>{brl(lucroLiquido)}</strong>
+            </div>
+          </div>
+          {despesas.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {despesas.map((d) => (
+                <div key={d.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, padding: "8px 11px", background: C.inputBg, borderRadius: 10 }}>
+                  <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <Dot cor={C.vermelho} size={6} /><b>{d.nome}</b>
+                    <span style={{ color: C.cinzaClaro, fontSize: 9.5, padding: "2px 7px", borderRadius: 99, background: C.card }}>{d.categoria}</span>
+                  </span>
+                  <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <span style={{ fontFamily: FONTE_NUM, fontWeight: 600, color: C.vermelho, fontVariantNumeric: "tabular-nums" }}>{brl(d.valor)}</span>
+                    <button onClick={() => removerDespesa(d.id)} style={{ background: "transparent", border: "none", color: C.cinzaClaro, fontSize: 13, cursor: "pointer" }}>✕</button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr 1fr", gap: 11, marginBottom: 12, alignItems: "stretch" }}>
+          <div style={{ background: C.card, borderRadius: 18, padding: 18, boxShadow: C.sombraCard }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 14 }}>
+              <h2 style={{ margin: 0, fontSize: 12.5, fontFamily: "'Plus Jakarta Sans',sans-serif", fontWeight: 600 }}>Atividade</h2>
+              <span style={{ fontSize: 9, color: C.cinzaClaro, letterSpacing: ".04em" }}>14 DIAS</span>
+            </div>
+            <AtividadeCard historico={historico} C={C} />
+          </div>
+          <div style={{ background: C.card, borderRadius: 18, padding: 18, boxShadow: C.sombraCard }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+              <h2 style={{ margin: 0, fontSize: 12.5, fontFamily: "'Plus Jakarta Sans',sans-serif", fontWeight: 600 }}>Calendário</h2>
+              <span style={{ fontSize: 9, color: C.cinzaClaro, letterSpacing: ".04em" }}>{nomeMes(new Date()).toUpperCase()}</span>
+            </div>
+            <CalendarioMes clientes={clientes} historico={historico} C={C} />
+          </div>
+          <div style={{ background: C.card, borderRadius: 18, padding: 18, boxShadow: C.sombraCard }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+              <h2 style={{ margin: 0, fontSize: 12.5, fontFamily: "'Plus Jakarta Sans',sans-serif", fontWeight: 600 }}>Pagamentos</h2>
+              <span style={{ fontSize: 9, color: C.cinzaClaro, letterSpacing: ".04em" }}>PRÓXIMOS</span>
+            </div>
+            <div style={{ display: "grid", gap: 2 }}>
+              {proximosPagamentos.length === 0 && <span style={{ fontSize: 10, color: C.cinzaClaro }}>nenhum cliente ainda.</span>}
+              {proximosPagamentos.map((c) => {
+                const st = statusPagamento(c, C);
+                return (
+                  <div key={c.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0" }}>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <div style={{ width: 25, height: 25, borderRadius: 8, background: C.inputBg, display: "grid", placeItems: "center", fontSize: 9.5, fontWeight: 700, color: C.texto, fontFamily: FONTE_NUM }}>{iniciais(c.nome)}</div>
+                      <div><b style={{ fontSize: 10.5 }}>{c.nome}</b><small style={{ display: "block", color: st.cor, fontSize: 8.5, fontWeight: 600 }}>{st.texto}</small></div>
+                    </div>
+                    <span style={{ fontSize: 10.5, fontWeight: 600, fontFamily: FONTE_NUM, fontVariantNumeric: "tabular-nums" }}>{brl(c.valorTotal)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", margin: "26px 0 13px" }}>
+          <div><h2 style={{ margin: 0, fontSize: 15, fontFamily: "'Plus Jakarta Sans',sans-serif", fontWeight: 600 }}>Clientes</h2><p style={{ margin: "4px 0 0", color: C.cinzaClaro, fontSize: 9.5 }}>Produção, pagamentos e observações.</p></div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(255px,1fr))", gap: 11 }}>
+          {clientes.map((c) => (
+            <ClientCard key={c.id} cliente={c} onEntrega={registrarEntrega} onPagamento={registrarPagamento} onRemove={removerCliente} onEditar={editarCliente} onNovoPacote={iniciarNovoPacote} C={C} />
+          ))}
+        </div>
+        {clientes.length === 0 && <div style={{ textAlign: "center", color: C.cinzaClaro, padding: "24px 0", fontSize: 12 }}>nenhum cliente — adicione um pelo botão acima.</div>}
+
+        {erro && <div style={{ marginTop: 12, fontSize: 10.5, color: C.vermelho }}>não consegui salvar agora — os dados podem não persistir nesta sessão.</div>}
+
+        <div style={{ marginTop: 30 }}>
+          <h2 style={{ margin: "0 0 12px", fontSize: 14, fontFamily: "'Plus Jakarta Sans',sans-serif", fontWeight: 600 }}>Pacotes concluídos</h2>
+          {conclusoes.length === 0 ? (
+            <div style={{ fontSize: 11, color: C.cinzaClaro }}>nenhum pacote concluído ainda — quando um cliente bater 100% de entregas, ele aparece aqui.</div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {conclusoes.slice(0, verTudo ? conclusoes.length : 6).map((cn) => (
+                <div key={cn.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, padding: "10px 13px", background: `${C.verde}12`, borderRadius: 11 }}>
+                  <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <Dot cor={C.verde} glow /><b>{cn.clienteNome}</b> · pacote de {cn.quantidade} vídeos concluído
+                  </span>
+                  <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <span style={{ fontFamily: FONTE_NUM, fontWeight: 600, color: C.verde, fontVariantNumeric: "tabular-nums" }}>{brl(cn.valor)}</span>
+                    <span style={{ fontFamily: FONTE_NUM, color: C.cinzaClaro, fontSize: 10, fontVariantNumeric: "tabular-nums" }}>{fmtDataHora(cn.quando)}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div style={{ marginTop: 30 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 14, fontFamily: "'Plus Jakarta Sans',sans-serif", fontWeight: 600 }}>Histórico</h2>
+            {historico.length > 12 && <button onClick={() => setVerTudo((v) => !v)} style={{ background: "transparent", border: "none", color: C.cinzaClaro, fontSize: 10, cursor: "pointer" }}>{verTudo ? "ver menos" : `ver tudo (${historico.length})`}</button>}
+          </div>
+          {gruposMes.length === 0 ? <div style={{ fontSize: 11, color: C.cinzaClaro }}>nenhum evento ainda.</div> : (
+            gruposMes.map((grupo) => (
+              <div key={grupo.chave} style={{ marginBottom: 18 }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: C.cinzaClaro, letterSpacing: ".08em", marginBottom: 8, textTransform: "uppercase" }}>{grupo.label}</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {grupo.itens.map((ev) => {
+                    const cor = ev.tipo === "pagamento" ? C.verde : ev.tipo === "pagamento-desfeito" || ev.tipo === "remocao" ? C.vermelho : ev.tipo === "novo-cliente" || ev.tipo === "novo-pacote" ? C.laranja : ev.quantidade > 0 ? C.texto : C.laranja;
+                    return (
+                      <div key={ev.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, padding: "9px 12px", background: C.card, borderRadius: 11, boxShadow: C.sombraCard, gap: 10 }}>
+                        <span style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+                          <Dot cor={cor} size={6} /><b>{ev.clienteNome}</b>
+                          {ev.tipo === "entrega" && ` · ${ev.quantidade > 0 ? "+" : ""}${ev.quantidade} vídeo (total ${ev.totalApos})`}
+                          {ev.tipo === "pagamento" && ` · pagamento recebido (${brl(ev.valor)})`}
+                          {ev.tipo === "pagamento-desfeito" && ` · pagamento desmarcado`}
+                          {ev.tipo === "novo-cliente" && ` · cliente adicionado`}
+                          {ev.tipo === "novo-pacote" && ` · novo pacote iniciado (${ev.quantidade} vídeos)`}
+                          {ev.tipo === "remocao" && ` · cliente removido`}
+                          {ev.tipo === "edicao" && ` · ${ev.detalhe}`}
+                          {ev.tipo === "entrega" && (
+                            <button
+                              onMouseEnter={() => setNotaHover(ev.id)}
+                              onMouseLeave={() => setNotaHover(null)}
+                              onClick={() => { setNotaEditando(ev.id); setNotaRascunho(ev.nota || ""); }}
+                              style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, marginLeft: 3, display: "inline-flex", alignItems: "center" }}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={ev.nota ? C.destaque : C.cinzaClaro} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M12 20h9" />
+                                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                              </svg>
+                            </button>
+                          )}
+                        </span>
+                        <span style={{ flex: 1, display: "flex", justifyContent: "center" }}>
+                          {notaHover === ev.id && ev.nota ? (
+                            <span style={{ fontFamily: "'Inter',sans-serif", fontSize: 10.5, color: C.texto, background: C.inputBg, padding: "3px 10px", borderRadius: 7, maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {ev.nota}
+                            </span>
+                          ) : null}
+                        </span>
+                        <button
+                          onClick={() => { setDataEditando(ev.id); setDataRascunho(paraInputDatetime(ev.quando)); }}
+                          style={{ fontFamily: FONTE_NUM, color: C.cinzaClaro, fontSize: 10, fontVariantNumeric: "tabular-nums", flexShrink: 0, background: "transparent", border: "none", cursor: "pointer", padding: "2px 4px", borderRadius: 5 }}
+                          title="Clique para editar a data e hora"
+                        >
+                          {fmtDataHora(ev.quando)}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {modalNovo && (
+        <Modal titulo="Novo cliente" onClose={() => setModalNovo(false)} C={C}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+            <input style={inputSt} placeholder="nome do cliente" value={novo.nome} onChange={(e) => setNovo({ ...novo, nome: e.target.value })} />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 7 }}>
+              <input style={inputSt} type="number" placeholder="qtd" value={novo.totalVideos} onChange={(e) => setNovo({ ...novo, totalVideos: e.target.value })} />
+              <input style={inputSt} type="number" placeholder="valor" value={novo.valorTotal} onChange={(e) => setNovo({ ...novo, valorTotal: e.target.value })} />
+              <input style={inputSt} type="number" min="1" max="31" placeholder="dia" value={novo.diaPagamento} onChange={(e) => setNovo({ ...novo, diaPagamento: e.target.value })} />
+            </div>
+            <button style={{ ...btnDark, marginTop: 4 }} onClick={adicionarCliente}>adicionar cliente</button>
+          </div>
+        </Modal>
+      )}
+
+      {modalMeta && (
+        <Modal titulo="Meta mensal" onClose={() => setModalMeta(false)} C={C}>
+          <input style={inputSt} type="number" defaultValue={meta} autoFocus onKeyDown={(e) => { if (e.key === "Enter") { setMeta(Number(e.target.value) || meta); setModalMeta(false); } }} />
+          <button style={{ ...btnDark, marginTop: 10, width: "100%" }} onClick={(e) => { const input = e.target.previousSibling; setMeta(Number(input.value) || meta); setModalMeta(false); }}>salvar meta</button>
+        </Modal>
+      )}
+
+      {modalDespesa && (
+        <Modal titulo="Nova despesa" onClose={() => setModalDespesa(false)} C={C}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+            <input style={inputSt} placeholder="nome da despesa (ex: internet, equipamento)" value={novaDespesa.nome} onChange={(e) => setNovaDespesa({ ...novaDespesa, nome: e.target.value })} />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
+              <input style={inputSt} type="number" placeholder="valor" value={novaDespesa.valor} onChange={(e) => setNovaDespesa({ ...novaDespesa, valor: e.target.value })} />
+              <input style={inputSt} placeholder="categoria (opcional)" value={novaDespesa.categoria} onChange={(e) => setNovaDespesa({ ...novaDespesa, categoria: e.target.value })} />
+            </div>
+            <button style={{ ...btnDark, marginTop: 4 }} onClick={adicionarDespesa}>adicionar despesa</button>
+          </div>
+        </Modal>
+      )}
+
+      {notaEditando && (
+        <Modal titulo="Observação do vídeo" onClose={() => setNotaEditando(null)} C={C}>
+          <textarea
+            style={{ ...inputSt, resize: "vertical", minHeight: 80 }}
+            placeholder='ex: "vídeo sobre marketing digital", "entrevista com cliente X"...'
+            value={notaRascunho}
+            onChange={(e) => setNotaRascunho(e.target.value)}
+            autoFocus
+          />
+          <button
+            style={{ ...btnDark, marginTop: 10, width: "100%" }}
+            onClick={() => { salvarNotaHistorico(notaEditando, notaRascunho.trim()); setNotaEditando(null); }}
+          >
+            salvar observação
+          </button>
+        </Modal>
+      )}
+
+      {dataEditando && (
+        <Modal titulo="Editar data e hora" onClose={() => setDataEditando(null)} C={C}>
+          <input
+            type="text"
+            style={inputSt}
+            value={dataRascunho}
+            onChange={(e) => setDataRascunho(e.target.value)}
+            placeholder="DD/MM/AAAA HH:MM"
+            autoFocus
+          />
+          <div style={{ fontSize: 9.5, color: C.cinzaClaro, marginTop: 6 }}>formato: 28/08/2026 14:30</div>
+          <button
+            style={{ ...btnDark, marginTop: 10, width: "100%" }}
+            onClick={() => {
+              const ok = salvarDataHistorico(dataEditando, dataRascunho);
+              if (ok) setDataEditando(null);
+              else toast("Data inválida — use o formato DD/MM/AAAA HH:MM", C.vermelho);
+            }}
+          >
+            salvar data
+          </button>
+        </Modal>
+      )}
+
+      <ToastHost toasts={toasts} C={C} />
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<Painel />);
+</script>
+</body>
+</html>
